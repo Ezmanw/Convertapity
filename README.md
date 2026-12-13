@@ -7,6 +7,7 @@ Pick a file, choose a format, flip the toggles, tap Convert.
   <img src="docs/2_convert.png" width="260" alt="Convert screen">
   <img src="docs/4_frames.png" width="260" alt="Frame export">
   <img src="docs/5_frames_range.png" width="260" alt="Frame range export, dark theme">
+  <img src="docs/7_squeeze.png" width="260" alt="Target file size">
 </p>
 
 ## Features
@@ -19,9 +20,17 @@ Pick a file, choose a format, flip the toggles, tap Convert.
 | Audio | MP3, M4A (AAC), OGG, FLAC, WAV | bitrate, mono, normalize volume |
 | GIF | GIF (palette-optimized) | fps, width, loop |
 | Image | PNG, JPG, WebP | |
-| All | | strip metadata, show the exact ffmpeg command |
+| All | | strip metadata, target file size, extra ffmpeg flags, show the exact ffmpeg command |
 
 Only the formats and options that make sense for the picked file are shown.
+
+**Target file size**: set a limit (1 KB to 512 MB) and it picks bitrates, resolution, frame rate and
+sample rate for you, re-encoding until the result fits. If the limit is physically impossible (an
+MP3 can't go below 8 kbps, a video container has a few KB of overhead) you get the smallest version
+possible and are told its size. Tested against real ffmpeg in `SqueezeTest`: 20 s of 720p video fits
+in 10 KB, 20 s of audio in about 1.2 KB (OGG/Opus), images under 1 KB.
+
+**Extra ffmpeg flags**: anything you type (e.g. `-ss 5 -t 10`) is added before the output file.
 
 **Frames** (videos)
 
@@ -30,7 +39,11 @@ Only the formats and options that make sense for the picked file are shown.
   into a new folder you choose
 - PNG, JPG or WebP, optional half resolution
 
-**Feel**: Material You dynamic color, light/dark themes, an adaptive icon with Android 13 themed-icon
+**Exports** go straight to a folder you pick once (change it in Settings, or turn on "Ask where to
+save every time"). Files can also be shared to Convertapity from any app.
+
+**Feel**: slowly drifting, spinning, morphing Material shapes behind every screen, a logo that spins
+faster while working, Material You dynamic color, light/dark themes, an adaptive icon with Android 13 themed-icon
 support, spring animations and haptics throughout, wavy progress, and a snackbar to open the result.
 
 ## Getting the APK

@@ -26,6 +26,8 @@ class FfmpegManager(context: Context) {
 
     fun isInstalled(): Boolean = binary.canExecute() && File(dir, ".ok").exists()
 
+    fun uninstall() { dir.deleteRecursively() }
+
     fun process(args: List<String>): ProcessBuilder =
         ProcessBuilder(listOf(binary.absolutePath) + args).apply {
             environment()["LD_LIBRARY_PATH"] = libDir.absolutePath

@@ -47,6 +47,9 @@ data class UiState(
     val preview: ImageBitmap? = null,
     val filmstrip: List<ImageBitmap?> = emptyList(),
     val work: Work = Work.Idle,
+    /** Display name of the default export folder, null until one is chosen. */
+    val exportFolder: String? = null,
+    val askEveryTime: Boolean = false,
 )
 
 /** One-shot messages for the snackbar. */
@@ -57,6 +60,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val ffmpeg = FfmpegManager(app)
     private val probe = MediaProbe(app)
     private val converter = Converter(app, ffmpeg)
+    private val settings = Settings(app)
 
     private val _state = MutableStateFlow(
         UiState(
@@ -65,6 +69,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 ffmpeg.isInstalled() -> Engine.Ready
                 else -> Engine.Missing()
             },
+            format = settings.lastFormat,
+            frames = settings.loadFrames(),
+            exportFolder = settings.folderName(settings.exportTree),
+            askEveryTime = settings.askEveryTime,
         ),
     )
     val state: StateFlow<UiState> = _state
@@ -95,6 +103,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(engine = if (err == null) Engine.Ready else Engine.Missing(err)) }
             if (err == null) notices.send(Notice("Converter engine ready"))
         }
+    }
+
+    fun reinstallEngine() {
+        ffmpeg.uninstall()
+        downloadEngine()
     }
 
     // --- Input ---
@@ -142,10 +155,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // --- Settings ---
 
     fun setMode(m: Mode) = _state.update { it.copy(mode = m) }
-    fun setFormat(f: OutputFormat) = _state.update { it.copy(format = f) }
+    fun setFormat(f: OutputFormat) {
+        settings.lastFormat = f
+        _state.update { it.copy(format = f) }
+    }
     fun setOptions(o: Options) = _state.update { it.copy(options = o) }
 
     fun setFrames(f: FrameOptions) {
+        val old = _state.value.frames
+        if (old.format != f.format || old.fps != f.fps || old.halfSize != f.halfSize) settings.saveFrames(f)
         _state.update { it.copy(frames = f) }
         seek.tryEmit(f.positionMs)
     }
@@ -168,26 +186,65 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun outputMime(): String = _state.value.let { if (it.mode == Mode.CONVERT) it.format.mime else it.frames.format.mime }
 
+    // --- Export folder ---
+
+    /** The folder exports go to without asking, or null if the user must be asked (none set, or ask-every-time on). */
+    fun defaultDestination(): Destination.Folder? =
+        if (settings.askEveryTime) null else settings.exportTree?.let { Destination.Folder(it) }
+
+    fun setExportFolder(tree: Uri) {
+        runCatching { settings.exportTree = tree }
+            .onFailure { viewModelScope.launch { notices.send(Notice("Couldn't keep access to that folder")) } }
+        _state.update { it.copy(exportFolder = settings.folderName(settings.exportTree)) }
+    }
+
+    fun setAskEveryTime(v: Boolean) {
+        settings.askEveryTime = v
+        _state.update { it.copy(askEveryTime = v) }
+    }
+
+    /** True when the next export needs a picker that returns a folder (range export, or choosing the default folder). */
+    fun needsFolderPicker(): Boolean {
+        val s = _state.value
+        return s.mode == Mode.FRAMES && s.frames.scope == FrameScope.RANGE || !settings.askEveryTime
+    }
+
     // --- Work ---
 
     fun cancel() = converter.cancel()
 
-    /** [output] is a file for convert / single frame, a folder tree for a frame range. */
-    fun start(output: Uri) {
+    /** Export to the remembered folder. */
+    fun startDefault() { defaultDestination()?.let(::start) }
+
+    /** A folder picked just now: remember it as the default (unless asking every time), then export there. */
+    fun startInFolder(tree: Uri) {
+        if (!settings.askEveryTime) setExportFolder(tree)
+        start(Destination.Folder(tree))
+    }
+
+    fun startInFile(file: Uri) = start(Destination.File(file))
+
+    private fun start(dest: Destination) {
         val s = _state.value
         val media = s.media ?: return
         val label = when {
+            s.mode == Mode.CONVERT && s.options.targetSize -> "Squeezing to ${formatSize(s.options.targetKb * 1024L)}"
             s.mode == Mode.CONVERT -> "Converting to ${s.format.label}"
             s.frames.scope == FrameScope.SINGLE -> "Exporting frame"
             else -> "Exporting frames"
         }
         _state.update { it.copy(work = Work.Running(label, null)) }
-        val progress: (Float?) -> Unit = { p -> _state.update { it.copy(work = Work.Running(label, p)) } }
+        val progress: (Float?) -> Unit = { p ->
+            _state.update { st -> st.copy(work = (st.work as? Work.Running)?.copy(progress = p) ?: Work.Running(label, p)) }
+        }
         viewModelScope.launch {
             val r = when {
-                s.mode == Mode.CONVERT -> converter.convert(media, output, s.format, s.options, progress)
-                s.frames.scope == FrameScope.SINGLE -> converter.exportFrame(media, output, s.frames)
-                else -> converter.exportFrames(media, output, s.frames, progress)
+                s.mode == Mode.CONVERT -> converter.convert(media, dest, s.format, s.options, progress) { attempt ->
+                    if (attempt > 1) _state.update { it.copy(work = Work.Running("Squeezing harder · try $attempt", null)) }
+                }
+                s.frames.scope == FrameScope.SINGLE -> converter.exportFrame(media, dest, s.frames)
+                dest is Destination.Folder -> converter.exportFrames(media, dest.tree, s.frames, progress)
+                else -> Result.Failure("Pick a folder for a range of frames")
             }
             when (r) {
                 is Result.Success -> {

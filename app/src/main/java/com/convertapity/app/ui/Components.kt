@@ -35,7 +35,6 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.ToggleButton
 import androidx.compose.material3.ToggleButtonDefaults
-import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -53,7 +52,8 @@ fun Section(title: String, modifier: Modifier = Modifier, content: @Composable C
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(28.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        // Slightly see-through so the ambient shapes glow behind the cards
+        color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.86f),
     ) {
         Column(
             Modifier.animateContentSize(spring(stiffness = Spring.StiffnessMediumLow)).padding(vertical = 16.dp),
@@ -197,8 +197,3 @@ fun <T> ConnectedChoice(
         }
     }
 }
-
-/** Expressive "cookie" shape for the empty-state icon. */
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
-val MaterialShapesCookie: androidx.compose.ui.graphics.Shape
-    @Composable get() = androidx.compose.material3.MaterialShapes.Cookie9Sided.toShape()

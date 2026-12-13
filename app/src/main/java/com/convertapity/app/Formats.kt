@@ -53,6 +53,11 @@ data class Options(
     val gifLoop: Boolean = true,
     // General
     val stripMetadata: Boolean = false,
+    /** Squeeze the result under [targetKb], whatever it takes (lower resolution, frame rate, sample rate...). */
+    val targetSize: Boolean = false,
+    val targetKb: Int = 8 * 1024,
+    /** Extra ffmpeg flags, inserted just before the output file. */
+    val extraArgs: String = "",
 )
 
 enum class FrameScope { SINGLE, RANGE }

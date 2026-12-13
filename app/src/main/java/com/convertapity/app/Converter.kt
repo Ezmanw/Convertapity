@@ -7,6 +7,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 
+/** Where an export goes: a file the user just picked, or a folder (a new file is created in it). */
+sealed interface Destination {
+    data class File(val uri: Uri) : Destination
+    data class Folder(val tree: Uri) : Destination
+}
+
 sealed interface Result {
     /** [uri] is the saved file (null for a folder of frames). */
     data class Success(val message: String, val uri: Uri?, val mime: String?) : Result
@@ -15,6 +21,7 @@ sealed interface Result {
 }
 
 class Converter(private val context: Context, private val ffmpeg: FfmpegManager) {
+    private companion object { const val MAX_ATTEMPTS = 6 }
 
     @Volatile private var process: Process? = null
     @Volatile private var cancelled = false
@@ -56,6 +63,15 @@ class Converter(private val context: Context, private val ffmpeg: FfmpegManager)
         return Run(p.waitFor(), log.toList()).also { process = null }
     }
 
+    /** Resolves a destination to a writable document; for a folder, creates [name] in it (the provider renames on clashes). */
+    private fun target(dest: Destination, mime: String, name: String): Uri = when (dest) {
+        is Destination.File -> dest.uri
+        is Destination.Folder -> {
+            val parent = DocumentsContract.buildDocumentUriUsingTree(dest.tree, DocumentsContract.getTreeDocumentId(dest.tree))
+            DocumentsContract.createDocument(context.contentResolver, parent, mime, name) ?: error("Couldn't create $name in that folder")
+        }
+    }
+
     private fun copyTo(file: File, dest: Uri) {
         context.contentResolver.openOutputStream(dest, "wt")!!.use { o -> file.inputStream().use { it.copyTo(o) } }
     }
@@ -74,21 +90,56 @@ class Converter(private val context: Context, private val ffmpeg: FfmpegManager)
     private fun failure(r: Run) =
         if (cancelled) Result.Cancelled else Result.Failure(r.log.joinToString("\n").ifEmpty { "ffmpeg exited with code ${r.code}" })
 
-    suspend fun convert(media: MediaInfo, output: Uri, format: OutputFormat, options: Options, onProgress: (Float?) -> Unit) = guarded {
+    suspend fun convert(
+        media: MediaInfo,
+        dest: Destination,
+        format: OutputFormat,
+        options: Options,
+        onProgress: (Float?) -> Unit,
+        onAttempt: (Int) -> Unit = {},
+    ) = guarded {
         val out = File(context.cacheDir, "out.${format.ext}")
         try {
-            val r = run(CommandBuilder.build(stage(media).absolutePath, out.absolutePath, format, options), media.durationMs, onProgress)
-            if (r.code != 0) return@guarded failure(r)
+            val input = stage(media).absolutePath
+            var note = ""
+            if (!options.targetSize) {
+                val r = run(CommandBuilder.build(input, out.absolutePath, format, options), media.durationMs, onProgress)
+                if (r.code != 0) return@guarded failure(r)
+            } else {
+                // Encode, measure, tighten, repeat: keeps the smallest result that worked
+                val target = options.targetKb * 1024L
+                val best = File(context.cacheDir, "best.${format.ext}").apply { delete() }
+                var squeeze = Squeeze.plan(format, target, media.durationMs, options)
+                for (attempt in 1..MAX_ATTEMPTS) {
+                    onAttempt(attempt)
+                    val r = run(CommandBuilder.build(input, out.absolutePath, format, options, squeeze), media.durationMs, onProgress)
+                    if (r.code != 0) {
+                        if (best.exists()) break
+                        return@guarded failure(r)
+                    }
+                    if (!best.exists() || out.length() < best.length()) out.copyTo(best, overwrite = true)
+                    if (out.length() <= target) break
+                    val next = squeeze.tighter(format, out.length(), target, media.durationMs, options)
+                    if (next == squeeze) break // every setting is already at its floor
+                    squeeze = next
+                }
+                best.copyTo(out, overwrite = true)
+                best.delete()
+                note = if (out.length() <= target) " (${formatSize(out.length())})"
+                else " at ${formatSize(out.length())}, the smallest possible (target ${formatSize(target)})"
+            }
+            val output = target(dest, format.mime, "${media.baseName}.${format.ext}")
             copyTo(out, output)
-            Result.Success("Saved as ${format.label}", output, format.mime)
+            Result.Success("Saved ${media.baseName}.${format.ext}$note", output, format.mime)
         } finally { out.delete() }
     }
 
-    suspend fun exportFrame(media: MediaInfo, output: Uri, f: FrameOptions) = guarded {
+    suspend fun exportFrame(media: MediaInfo, dest: Destination, f: FrameOptions) = guarded {
         val out = File(context.cacheDir, "frame.${f.format.ext}")
         try {
             val r = run(CommandBuilder.frame(stage(media).absolutePath, out.absolutePath, f.positionMs, f.format, f.halfSize), 0) {}
             if (r.code != 0 || !out.exists()) return@guarded failure(r)
+            val output = target(dest, f.format.mime, "${media.baseName}_${formatTime(f.positionMs).replace(':', '-')}.${f.format.ext}")
             copyTo(out, output)
             Result.Success("Frame at ${formatTime(f.positionMs)} saved", output, f.format.mime)
         } finally { out.delete() }

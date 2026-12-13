@@ -82,6 +82,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -118,9 +122,23 @@ fun AppScreen(vm: AppViewModel = viewModel()) {
     val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
 
     val openPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(vm::pick) }
-    val saveFile = rememberLauncherForActivityResult(CreateFile) { it?.let(vm::start) }
-    val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { it?.let(vm::start) }
+    val saveFile = rememberLauncherForActivityResult(CreateFile) { it?.let(vm::startInFile) }
+    val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { it?.let(vm::startInFolder) }
+    val chooseDefaultFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { it?.let(vm::setExportFolder) }
     val pick = { openPicker.launch(arrayOf("video/*", "audio/*", "image/*")) }
+    var showSettings by rememberSaveable { mutableStateOf(false) }
+    var showFolderIntro by rememberSaveable { mutableStateOf(false) }
+    val busy = s.work is Work.Running
+
+    val go = {
+        val range = s.mode == Mode.FRAMES && s.frames.scope == FrameScope.RANGE
+        when {
+            vm.defaultDestination() != null -> vm.startDefault()
+            s.askEveryTime && !range -> saveFile.launch(vm.outputMime() to vm.suggestedName())
+            s.askEveryTime -> pickFolder.launch(null)
+            else -> showFolderIntro = true // first export: explain, then pick the folder once
+        }
+    }
 
     LaunchedEffect(Unit) {
         vm.noticeFlow.collect { n ->
@@ -136,25 +154,51 @@ fun AppScreen(vm: AppViewModel = viewModel()) {
         }
     }
 
+    if (showSettings) {
+        SettingsSheet(
+            s,
+            onDismiss = { showSettings = false },
+            onChangeFolder = { chooseDefaultFolder.launch(null) },
+            onAskEveryTime = vm::setAskEveryTime,
+            onReinstall = { showSettings = false; vm.reinstallEngine() },
+        )
+    }
+    if (showFolderIntro) {
+        FolderIntroDialog(
+            onPick = { showFolderIntro = false; pickFolder.launch(null) },
+            onDismiss = { showFolderIntro = false },
+        )
+    }
+
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
+    AmbientBackground(speed = if (busy) 5f else 1f)
     Scaffold(
         modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
+        containerColor = Color.Transparent,
         topBar = {
             LargeTopAppBar(
-                title = { Text("Convertapity", fontWeight = FontWeight.SemiBold) },
+                title = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        SpinningLogo(36.dp, busy = busy)
+                        Spacer(Modifier.width(14.dp))
+                        Text("Convertapity", fontWeight = FontWeight.SemiBold)
+                    }
+                },
+                actions = {
+                    SpinOnPressIconButton(onClick = { showSettings = true })
+                },
                 scrollBehavior = scroll,
-                colors = TopAppBarDefaults.topAppBarColors(scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer),
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = Color.Transparent,
+                    scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.94f),
+                ),
             )
         },
         snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = {
             ActionBar(
                 s,
-                onGo = {
-                    when {
-                        s.mode == Mode.FRAMES && s.frames.scope == FrameScope.RANGE -> pickFolder.launch(null)
-                        else -> saveFile.launch(vm.outputMime() to vm.suggestedName())
-                    }
-                },
+                onGo = go,
                 onCancel = vm::cancel,
             )
         },
@@ -189,23 +233,30 @@ fun AppScreen(vm: AppViewModel = viewModel()) {
                 )
             }
 
-            AnimatedContent(
-                targetState = s.mode,
-                transitionSpec = {
-                    val dir = if (targetState == Mode.FRAMES) 1 else -1
-                    (slideInHorizontally(spring(stiffness = Spring.StiffnessMediumLow)) { it / 4 * dir } + fadeIn()) togetherWith
-                        (slideOutHorizontally(spring(stiffness = Spring.StiffnessMediumLow)) { -it / 4 * dir } + fadeOut()) using
-                        SizeTransform(clip = false)
-                },
-                label = "mode",
-            ) { mode ->
-                when (mode) {
-                    Mode.CONVERT -> ConvertPane(s, vm)
-                    Mode.FRAMES -> FramesPane(s, vm)
+            AnimatedVisibility(
+                visible = s.media != null,
+                enter = fadeIn(tween(300, delayMillis = 120)) + slideInVertically { it / 6 },
+                exit = fadeOut() + shrinkVertically(),
+            ) {
+                AnimatedContent(
+                    targetState = s.mode,
+                    transitionSpec = {
+                        val dir = if (targetState == Mode.FRAMES) 1 else -1
+                        (slideInHorizontally(spring(stiffness = Spring.StiffnessMediumLow)) { it / 4 * dir } + fadeIn()) togetherWith
+                            (slideOutHorizontally(spring(stiffness = Spring.StiffnessMediumLow)) { -it / 4 * dir } + fadeOut()) using
+                            SizeTransform(clip = false)
+                    },
+                    label = "mode",
+                ) { mode ->
+                    when (mode) {
+                        Mode.CONVERT -> ConvertPane(s, vm)
+                        Mode.FRAMES -> FramesPane(s, vm)
+                    }
                 }
             }
             Spacer(Modifier.height(8.dp))
         }
+    }
     }
 }
 
@@ -215,7 +266,7 @@ fun AppScreen(vm: AppViewModel = viewModel()) {
 @Composable
 private fun EngineCard(engine: Engine, onDownload: () -> Unit) {
     val c = MaterialTheme.colorScheme
-    Surface(shape = RoundedCornerShape(28.dp), color = c.tertiaryContainer, contentColor = c.onTertiaryContainer) {
+    Surface(shape = RoundedCornerShape(28.dp), color = c.tertiaryContainer.copy(alpha = 0.94f), contentColor = c.onTertiaryContainer) {
         Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(if (engine == Engine.Unsupported) Icons.Rounded.ErrorOutline else Icons.Rounded.CloudDownload, null)
@@ -237,6 +288,11 @@ private fun EngineCard(engine: Engine, onDownload: () -> Unit) {
                     }
                 }
                 is Engine.Downloading -> {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        androidx.compose.material3.ContainedLoadingIndicator(Modifier.size(48.dp))
+                        Spacer(Modifier.width(12.dp))
+                        Text("Downloading the engine…", style = MaterialTheme.typography.bodyMedium)
+                    }
                     val p = engine.progress
                     if (p == null) {
                         LinearWavyProgressIndicator(Modifier.fillMaxWidth())
@@ -262,7 +318,7 @@ private fun FileCard(s: UiState, onPick: () -> Unit) {
         onClick = onPick,
         enabled = s.work is Work.Idle,
         shape = RoundedCornerShape(28.dp),
-        color = c.surfaceContainerHigh,
+        color = c.surfaceContainerHigh.copy(alpha = 0.9f),
         modifier = Modifier.fillMaxWidth(),
     ) {
         AnimatedContent(
@@ -292,12 +348,12 @@ private fun EmptyPicker() {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Box(
-            Modifier.size(72.dp).scale(scale).clip(MaterialShapesCookie).background(c.primaryContainer),
-            contentAlignment = Alignment.Center,
-        ) { Icon(Icons.Rounded.UploadFile, null, Modifier.size(32.dp), tint = c.onPrimaryContainer) }
+        Box(Modifier.size(84.dp).scale(scale), contentAlignment = Alignment.Center) {
+            SpinningShape(c.primaryContainer, Modifier.fillMaxSize(), degreesPerSecond = 22f)
+            Icon(Icons.Rounded.UploadFile, null, Modifier.size(34.dp), tint = c.onPrimaryContainer)
+        }
         Text("Choose a file", style = MaterialTheme.typography.titleLarge)
-        Text("Video, audio or image", style = MaterialTheme.typography.bodyMedium, color = c.onSurfaceVariant)
+        Text("Video, audio or image · or share one to Convertapity", style = MaterialTheme.typography.bodyMedium, color = c.onSurfaceVariant, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
     }
 }
 
@@ -347,7 +403,7 @@ private fun Tag(text: String) {
 @Composable
 private fun ActionBar(s: UiState, onGo: () -> Unit, onCancel: () -> Unit) {
     val c = MaterialTheme.colorScheme
-    Surface(color = c.surfaceContainer, shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)) {
+    Surface(color = c.surfaceContainer.copy(alpha = 0.96f), shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)) {
         AnimatedContent(
             targetState = s.work,
             contentKey = { it::class },
@@ -358,7 +414,7 @@ private fun ActionBar(s: UiState, onGo: () -> Unit, onCancel: () -> Unit) {
             label = "action",
         ) { work ->
             when (work) {
-                Work.Idle -> {
+                Work.Idle -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     val ready = s.engine == Engine.Ready && s.media != null
                     Button(
                         onClick = onGo,
@@ -370,8 +426,20 @@ private fun ActionBar(s: UiState, onGo: () -> Unit, onCancel: () -> Unit) {
                         Spacer(Modifier.width(12.dp))
                         AnimatedContent(goLabel(s), label = "go") { Text(it, style = MaterialTheme.typography.titleMedium) }
                     }
+                    Text(
+                        when {
+                            s.askEveryTime -> "You'll choose where to save"
+                            s.exportFolder != null -> "Saves to ${s.exportFolder}"
+                            else -> "You'll pick an export folder once"
+                        },
+                        Modifier.padding(top = 8.dp),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = c.onSurfaceVariant,
+                    )
                 }
-                is Work.Running -> Row(Modifier.fillMaxWidth().height(64.dp), verticalAlignment = Alignment.CenterVertically) {
+                is Work.Running -> Row(Modifier.fillMaxWidth().height(88.dp), verticalAlignment = Alignment.CenterVertically) {
+                    LoadingIndicator(Modifier.size(44.dp))
+                    Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row {
                             Text(work.label, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
@@ -389,7 +457,7 @@ private fun ActionBar(s: UiState, onGo: () -> Unit, onCancel: () -> Unit) {
                     FilledTonalIconButton(onClick = onCancel, modifier = Modifier.size(48.dp)) { Icon(Icons.Rounded.Close, "Cancel") }
                 }
                 Work.Done -> Row(
-                    Modifier.fillMaxWidth().height(64.dp).clip(CircleShape).background(c.primaryContainer),
+                    Modifier.fillMaxWidth().height(88.dp).clip(CircleShape).background(c.primaryContainer),
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -406,6 +474,7 @@ private fun ActionBar(s: UiState, onGo: () -> Unit, onCancel: () -> Unit) {
 
 private fun goLabel(s: UiState): String = when {
     s.media == null -> "Choose a file first"
+    s.mode == Mode.CONVERT && s.options.targetSize -> "Squeeze to ${formatSize(s.options.targetKb * 1024L)}"
     s.mode == Mode.CONVERT -> "Convert to ${s.format.label}"
     s.frames.scope == FrameScope.SINGLE -> "Export frame"
     else -> s.frames.estimatedCount()?.let { "Export ~$it frames" } ?: "Export all frames"
