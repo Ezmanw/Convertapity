@@ -69,8 +69,10 @@ class ScreenshotTest {
     @Test fun framesRange() = shoot("5_frames_range", dark = true) {
         loaded(it).let { s -> s.copy(mode = Mode.FRAMES, frames = s.frames.copy(scope = FrameScope.RANGE, positionMs = 10_000)) }
     }
-    @Test fun running() = shoot("6_running") { loaded(it).copy(work = Work.Running("Converting to MP3", 0.42f), exportFolder = "Download/Convertapity") }
+    @Test fun running() = shoot("6_running") { loaded(it).copy(work = Work.Running("Converting to MP3", 0.42f)) }
+    @Test fun convertDark() = shoot("8_convert_dark", dark = true) { loaded(it).copy(format = OutputFormat.MP4) }
+    @Test fun emptyDark() = shoot("9_empty_dark", dark = true) { it.copy(engine = Engine.Missing()) }
     @Test fun squeeze() = shoot("7_squeeze") {
-        loaded(it).copy(format = OutputFormat.MP4, options = Options(targetSize = true, targetKb = 1024, extraArgs = "-ss 5 -t 10"), exportFolder = "Download/Convertapity")
+        loaded(it).copy(format = OutputFormat.MP4, options = Options(targetSize = true, targetKb = 1024, extraArgs = "-ss 5 -t 10"))
     }
 }

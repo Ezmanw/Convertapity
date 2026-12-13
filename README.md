@@ -39,11 +39,10 @@ in 10 KB, 20 s of audio in about 1.2 KB (OGG/Opus), images under 1 KB.
   into a new folder you choose
 - PNG, JPG or WebP, optional half resolution
 
-**Exports** go straight to a folder you pick once (change it in Settings, or turn on "Ask where to
-save every time"). Files can also be shared to Convertapity from any app.
+**Exports** go straight to `Download/Convertapity` (Android asks for storage access once), or turn on
+"Ask where to save every time" in Settings. Files can also be shared to Convertapity from any app.
 
-**Feel**: slowly drifting, spinning, morphing Material shapes behind every screen, a logo that spins
-faster while working, Material You dynamic color, light/dark themes, an adaptive icon with Android 13 themed-icon
+**Feel**: a logo that spins (faster while working), Material You dynamic color, light/dark themes, an adaptive icon with Android 13 themed-icon
 support, spring animations and haptics throughout, wavy progress, and a snackbar to open the result.
 
 ## Getting the APK

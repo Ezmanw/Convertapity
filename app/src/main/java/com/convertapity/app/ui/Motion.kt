@@ -35,8 +35,6 @@ import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.graphics.shapes.Morph
-import kotlin.math.PI
-import kotlin.math.cos
 import kotlin.math.sin
 
 /** True when the user turned animations off in system settings (Remove animations / animator scale 0). */
@@ -73,52 +71,6 @@ fun rememberAmbientClock(speed: Float = 1f): State<Float> {
 
 @Composable
 private fun rememberUpdatedFloat(v: Float) = remember { mutableFloatStateOf(v) }.also { it.floatValue = v }
-
-private class Blob(
-    val morph: Morph,
-    /** Position as a fraction of the screen. */
-    val x: Float, val y: Float,
-    /** Size as a fraction of screen width. */
-    val size: Float,
-    /** Degrees per second; negative spins the other way. */
-    val spin: Float,
-    /** Seconds per morph cycle. */
-    val morphPeriod: Float,
-    val phase: Float,
-)
-
-/**
- * Big, soft Material shapes that slowly drift, spin and morph into each other behind the content.
- * Reads the clock only in the draw phase, so it redraws every frame without recomposing anything.
- */
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
-@Composable
-fun AmbientBackground(modifier: Modifier = Modifier, speed: Float = 1f) {
-    val clock = rememberAmbientClock(speed)
-    val c = MaterialTheme.colorScheme
-    val colors = listOf(c.primaryContainer, c.tertiaryContainer, c.secondaryContainer, c.primaryContainer)
-    val blobs = remember {
-        listOf(
-            Blob(Morph(MaterialShapes.Cookie9Sided, MaterialShapes.Clover4Leaf), 0.92f, 0.06f, 0.78f, 6f, 9f, 0f),
-            Blob(Morph(MaterialShapes.Sunny, MaterialShapes.Flower), 0.02f, 0.42f, 0.62f, -4.5f, 11f, 2f),
-            Blob(Morph(MaterialShapes.SoftBurst, MaterialShapes.Cookie12Sided), 0.88f, 0.86f, 0.7f, 5f, 13f, 4f),
-            Blob(Morph(MaterialShapes.Pentagon, MaterialShapes.Gem), 0.30f, 1.02f, 0.4f, -7f, 8f, 1f),
-        )
-    }
-    val path = remember { Path() }
-    Canvas(modifier.fillMaxSize()) {
-        val t = clock.value
-        blobs.forEachIndexed { i, b ->
-            val progress = (sin(2 * PI * (t + b.phase) / b.morphPeriod).toFloat() + 1f) / 2f
-            val drift = 18.dp.toPx()
-            val center = Offset(
-                size.width * b.x + drift * cos(t * 0.21f + i * 1.7f),
-                size.height * b.y + drift * sin(t * 0.17f + i * 2.3f),
-            )
-            drawMorph(path, b.morph, progress, center, size.width * b.size, t * b.spin + i * 40f, colors[i].copy(alpha = 0.55f))
-        }
-    }
-}
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 private fun DrawScope.drawMorph(path: Path, morph: Morph, progress: Float, center: Offset, px: Float, degrees: Float, color: Color) {

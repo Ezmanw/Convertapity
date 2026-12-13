@@ -52,8 +52,8 @@ fun Section(title: String, modifier: Modifier = Modifier, content: @Composable C
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(28.dp),
-        // Slightly see-through so the ambient shapes glow behind the cards
-        color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.86f),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
         Column(
             Modifier.animateContentSize(spring(stiffness = Spring.StiffnessMediumLow)).padding(vertical = 16.dp),

@@ -47,8 +47,6 @@ data class UiState(
     val preview: ImageBitmap? = null,
     val filmstrip: List<ImageBitmap?> = emptyList(),
     val work: Work = Work.Idle,
-    /** Display name of the default export folder, null until one is chosen. */
-    val exportFolder: String? = null,
     val askEveryTime: Boolean = false,
 )
 
@@ -71,7 +69,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             },
             format = settings.lastFormat,
             frames = settings.loadFrames(),
-            exportFolder = settings.folderName(settings.exportTree),
             askEveryTime = settings.askEveryTime,
         ),
     )
@@ -186,41 +183,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun outputMime(): String = _state.value.let { if (it.mode == Mode.CONVERT) it.format.mime else it.frames.format.mime }
 
-    // --- Export folder ---
-
-    /** The folder exports go to without asking, or null if the user must be asked (none set, or ask-every-time on). */
-    fun defaultDestination(): Destination.Folder? =
-        if (settings.askEveryTime) null else settings.exportTree?.let { Destination.Folder(it) }
-
-    fun setExportFolder(tree: Uri) {
-        runCatching { settings.exportTree = tree }
-            .onFailure { viewModelScope.launch { notices.send(Notice("Couldn't keep access to that folder")) } }
-        _state.update { it.copy(exportFolder = settings.folderName(settings.exportTree)) }
-    }
+    // --- Saving ---
 
     fun setAskEveryTime(v: Boolean) {
         settings.askEveryTime = v
         _state.update { it.copy(askEveryTime = v) }
     }
 
-    /** True when the next export needs a picker that returns a folder (range export, or choosing the default folder). */
-    fun needsFolderPicker(): Boolean {
-        val s = _state.value
-        return s.mode == Mode.FRAMES && s.frames.scope == FrameScope.RANGE || !settings.askEveryTime
-    }
-
     // --- Work ---
 
     fun cancel() = converter.cancel()
 
-    /** Export to the remembered folder. */
-    fun startDefault() { defaultDestination()?.let(::start) }
+    /** Export straight to Download/Convertapity. */
+    fun startInDownloads() = start(Destination.Downloads)
 
-    /** A folder picked just now: remember it as the default (unless asking every time), then export there. */
-    fun startInFolder(tree: Uri) {
-        if (!settings.askEveryTime) setExportFolder(tree)
-        start(Destination.Folder(tree))
-    }
+    fun startInFolder(tree: Uri) = start(Destination.Folder(tree))
 
     fun startInFile(file: Uri) = start(Destination.File(file))
 
@@ -243,8 +220,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     if (attempt > 1) _state.update { it.copy(work = Work.Running("Squeezing harder · try $attempt", null)) }
                 }
                 s.frames.scope == FrameScope.SINGLE -> converter.exportFrame(media, dest, s.frames)
-                dest is Destination.Folder -> converter.exportFrames(media, dest.tree, s.frames, progress)
-                else -> Result.Failure("Pick a folder for a range of frames")
+                dest is Destination.File -> Result.Failure("Pick a folder for a range of frames")
+                else -> converter.exportFrames(media, dest, s.frames, progress)
             }
             when (r) {
                 is Result.Success -> {

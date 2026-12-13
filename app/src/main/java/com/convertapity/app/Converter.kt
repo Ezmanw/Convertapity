@@ -7,10 +7,28 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 
-/** Where an export goes: a file the user just picked, or a folder (a new file is created in it). */
+/** Where an export goes. */
 sealed interface Destination {
+    /** Download/Convertapity on shared storage: no picker needed (needs the storage permission). */
+    data object Downloads : Destination
+    /** A file the user just picked. */
     data class File(val uri: Uri) : Destination
+    /** A folder the user just picked (a new file is created in it). */
     data class Folder(val tree: Uri) : Destination
+}
+
+/** Download/Convertapity, the default export location. */
+val exportDir: java.io.File
+    get() = java.io.File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS), "Convertapity")
+
+/** "name.ext", or "name (2).ext" etc. if taken. */
+fun uniqueFile(dir: java.io.File, name: String): java.io.File {
+    val base = name.substringBeforeLast('.')
+    val ext = name.substringAfterLast('.', "")
+    var f = java.io.File(dir, name)
+    var n = 2
+    while (f.exists()) f = java.io.File(dir, if (ext.isEmpty()) "$base ($n)" else "$base ($n).$ext").also { n++ }
+    return f
 }
 
 sealed interface Result {
@@ -63,14 +81,36 @@ class Converter(private val context: Context, private val ffmpeg: FfmpegManager)
         return Run(p.waitFor(), log.toList()).also { process = null }
     }
 
-    /** Resolves a destination to a writable document; for a folder, creates [name] in it (the provider renames on clashes). */
-    private fun target(dest: Destination, mime: String, name: String): Uri = when (dest) {
-        is Destination.File -> dest.uri
+    /**
+     * Copies [file] to [dest] as [name] and returns a content URI for opening it.
+     * Pickers' URIs are used as-is; Downloads files are added to the media index so they show up in other apps.
+     */
+    private fun save(file: File, dest: Destination, mime: String, name: String, subdir: String? = null): Uri = when (dest) {
+        is Destination.File -> dest.uri.also { copyTo(file, it) }
         is Destination.Folder -> {
             val parent = DocumentsContract.buildDocumentUriUsingTree(dest.tree, DocumentsContract.getTreeDocumentId(dest.tree))
-            DocumentsContract.createDocument(context.contentResolver, parent, mime, name) ?: error("Couldn't create $name in that folder")
+            (DocumentsContract.createDocument(context.contentResolver, parent, mime, name) ?: error("Couldn't create $name in that folder"))
+                .also { copyTo(file, it) }
+        }
+        Destination.Downloads -> {
+            val dir = if (subdir != null) File(exportDir, subdir) else exportDir
+            if (!dir.isDirectory && !dir.mkdirs()) error("Couldn't create ${dir.path}. Is storage access allowed?")
+            val out = uniqueFile(dir, name)
+            file.copyTo(out)
+            scan(out, mime) ?: Uri.fromFile(out)
         }
     }
+
+    /** Registers a file with MediaStore and returns its content URI (null if the scanner didn't answer in time). */
+    private fun scan(f: File, mime: String): Uri? {
+        val latch = java.util.concurrent.CountDownLatch(1)
+        var uri: Uri? = null
+        android.media.MediaScannerConnection.scanFile(context, arrayOf(f.absolutePath), arrayOf(mime)) { _, u -> uri = u; latch.countDown() }
+        latch.await(5, java.util.concurrent.TimeUnit.SECONDS)
+        return uri
+    }
+
+    private fun where(dest: Destination) = if (dest == Destination.Downloads) " to Download/Convertapity" else ""
 
     private fun copyTo(file: File, dest: Uri) {
         context.contentResolver.openOutputStream(dest, "wt")!!.use { o -> file.inputStream().use { it.copyTo(o) } }
@@ -128,9 +168,8 @@ class Converter(private val context: Context, private val ffmpeg: FfmpegManager)
                 note = if (out.length() <= target) " (${formatSize(out.length())})"
                 else " at ${formatSize(out.length())}, the smallest possible (target ${formatSize(target)})"
             }
-            val output = target(dest, format.mime, "${media.baseName}.${format.ext}")
-            copyTo(out, output)
-            Result.Success("Saved ${media.baseName}.${format.ext}$note", output, format.mime)
+            val output = save(out, dest, format.mime, "${media.baseName}.${format.ext}")
+            Result.Success("Saved ${media.baseName}.${format.ext}$note${where(dest)}", output, format.mime)
         } finally { out.delete() }
     }
 
@@ -139,14 +178,13 @@ class Converter(private val context: Context, private val ffmpeg: FfmpegManager)
         try {
             val r = run(CommandBuilder.frame(stage(media).absolutePath, out.absolutePath, f.positionMs, f.format, f.halfSize), 0) {}
             if (r.code != 0 || !out.exists()) return@guarded failure(r)
-            val output = target(dest, f.format.mime, "${media.baseName}_${formatTime(f.positionMs).replace(':', '-')}.${f.format.ext}")
-            copyTo(out, output)
-            Result.Success("Frame at ${formatTime(f.positionMs)} saved", output, f.format.mime)
+            val output = save(out, dest, f.format.mime, "${media.baseName}_${formatTime(f.positionMs).replace(':', '-')}.${f.format.ext}")
+            Result.Success("Frame at ${formatTime(f.positionMs)} saved${where(dest)}", output, f.format.mime)
         } finally { out.delete() }
     }
 
-    /** Writes the frames into a new sub-folder of the user-picked [tree]. */
-    suspend fun exportFrames(media: MediaInfo, tree: Uri, f: FrameOptions, onProgress: (Float?) -> Unit) = guarded {
+    /** Writes the frames into a new sub-folder of the destination folder. */
+    suspend fun exportFrames(media: MediaInfo, dest: Destination, f: FrameOptions, onProgress: (Float?) -> Unit) = guarded {
         val dir = File(context.cacheDir, "frames").apply { deleteRecursively(); mkdirs() }
         try {
             val pattern = File(dir, "frame_%05d.${f.format.ext}").absolutePath
@@ -155,17 +193,32 @@ class Converter(private val context: Context, private val ffmpeg: FfmpegManager)
             val files = dir.listFiles()?.sortedBy { it.name }.orEmpty()
             if (files.isEmpty()) return@guarded Result.Failure("No frames in that range")
 
-            val resolver = context.contentResolver
-            val parent = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
-            val folder = DocumentsContract.createDocument(resolver, parent, DocumentsContract.Document.MIME_TYPE_DIR, "${media.baseName} frames")
-                ?: return@guarded Result.Failure("Couldn't create a folder there")
-            files.forEachIndexed { i, file ->
-                if (cancelled) return@guarded Result.Cancelled
-                val doc = DocumentsContract.createDocument(resolver, folder, f.format.mime, file.name) ?: error("Couldn't create ${file.name}")
-                copyTo(file, doc)
-                onProgress(0.85f + 0.15f * (i + 1) / files.size)
+            val folderName = "${media.baseName} frames"
+            when (dest) {
+                is Destination.Folder -> {
+                    val resolver = context.contentResolver
+                    val parent = DocumentsContract.buildDocumentUriUsingTree(dest.tree, DocumentsContract.getTreeDocumentId(dest.tree))
+                    val folder = DocumentsContract.createDocument(resolver, parent, DocumentsContract.Document.MIME_TYPE_DIR, folderName)
+                        ?: return@guarded Result.Failure("Couldn't create a folder there")
+                    files.forEachIndexed { i, file ->
+                        if (cancelled) return@guarded Result.Cancelled
+                        val doc = DocumentsContract.createDocument(resolver, folder, f.format.mime, file.name) ?: error("Couldn't create ${file.name}")
+                        copyTo(file, doc)
+                        onProgress(0.85f + 0.15f * (i + 1) / files.size)
+                    }
+                }
+                else -> {
+                    val dir = uniqueFile(exportDir, folderName)
+                    if (!dir.mkdirs()) error("Couldn't create ${dir.path}. Is storage access allowed?")
+                    files.forEachIndexed { i, file ->
+                        if (cancelled) return@guarded Result.Cancelled
+                        file.copyTo(File(dir, file.name))
+                        onProgress(0.85f + 0.15f * (i + 1) / files.size)
+                    }
+                    android.media.MediaScannerConnection.scanFile(context, dir.listFiles()!!.map { it.absolutePath }.toTypedArray(), null, null)
+                }
             }
-            Result.Success("${files.size} frames saved", null, null)
+            Result.Success("${files.size} frames saved${where(dest)}", null, null)
         } finally { dir.deleteRecursively() }
     }
 }

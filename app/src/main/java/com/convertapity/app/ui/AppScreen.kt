@@ -124,19 +124,23 @@ fun AppScreen(vm: AppViewModel = viewModel()) {
     val openPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(vm::pick) }
     val saveFile = rememberLauncherForActivityResult(CreateFile) { it?.let(vm::startInFile) }
     val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { it?.let(vm::startInFolder) }
-    val chooseDefaultFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { it?.let(vm::setExportFolder) }
     val pick = { openPicker.launch(arrayOf("video/*", "audio/*", "image/*")) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
-    var showFolderIntro by rememberSaveable { mutableStateOf(false) }
     val busy = s.work is Work.Running
+    val range = s.mode == Mode.FRAMES && s.frames.scope == FrameScope.RANGE
+    val askWhere = {
+        if (range) pickFolder.launch(null) else saveFile.launch(vm.outputMime() to vm.suggestedName())
+    }
+    // Saving to Download/Convertapity needs the storage permission once; if refused, fall back to a picker
+    val storagePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) vm.startInDownloads() else askWhere()
+    }
 
     val go = {
-        val range = s.mode == Mode.FRAMES && s.frames.scope == FrameScope.RANGE
         when {
-            vm.defaultDestination() != null -> vm.startDefault()
-            s.askEveryTime && !range -> saveFile.launch(vm.outputMime() to vm.suggestedName())
-            s.askEveryTime -> pickFolder.launch(null)
-            else -> showFolderIntro = true // first export: explain, then pick the folder once
+            s.askEveryTime -> askWhere()
+            hasStoragePermission(context) -> vm.startInDownloads()
+            else -> storagePermission.launch(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
         }
     }
 
@@ -158,23 +162,12 @@ fun AppScreen(vm: AppViewModel = viewModel()) {
         SettingsSheet(
             s,
             onDismiss = { showSettings = false },
-            onChangeFolder = { chooseDefaultFolder.launch(null) },
             onAskEveryTime = vm::setAskEveryTime,
             onReinstall = { showSettings = false; vm.reinstallEngine() },
         )
     }
-    if (showFolderIntro) {
-        FolderIntroDialog(
-            onPick = { showFolderIntro = false; pickFolder.launch(null) },
-            onDismiss = { showFolderIntro = false },
-        )
-    }
-
-    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
-    AmbientBackground(speed = if (busy) 5f else 1f)
     Scaffold(
         modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
-        containerColor = Color.Transparent,
         topBar = {
             LargeTopAppBar(
                 title = {
@@ -188,10 +181,7 @@ fun AppScreen(vm: AppViewModel = viewModel()) {
                     SpinOnPressIconButton(onClick = { showSettings = true })
                 },
                 scrollBehavior = scroll,
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = Color.Transparent,
-                    scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.94f),
-                ),
+                colors = TopAppBarDefaults.topAppBarColors(scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer),
             )
         },
         snackbarHost = { SnackbarHost(snackbar) },
@@ -257,8 +247,11 @@ fun AppScreen(vm: AppViewModel = viewModel()) {
             Spacer(Modifier.height(8.dp))
         }
     }
-    }
 }
+
+private fun hasStoragePermission(context: android.content.Context) =
+    androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.WRITE_EXTERNAL_STORAGE) ==
+        android.content.pm.PackageManager.PERMISSION_GRANTED
 
 // --- Engine download ---
 
@@ -266,7 +259,7 @@ fun AppScreen(vm: AppViewModel = viewModel()) {
 @Composable
 private fun EngineCard(engine: Engine, onDownload: () -> Unit) {
     val c = MaterialTheme.colorScheme
-    Surface(shape = RoundedCornerShape(28.dp), color = c.tertiaryContainer.copy(alpha = 0.94f), contentColor = c.onTertiaryContainer) {
+    Surface(shape = RoundedCornerShape(28.dp), color = c.tertiaryContainer, contentColor = c.onTertiaryContainer) {
         Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(if (engine == Engine.Unsupported) Icons.Rounded.ErrorOutline else Icons.Rounded.CloudDownload, null)
@@ -318,7 +311,7 @@ private fun FileCard(s: UiState, onPick: () -> Unit) {
         onClick = onPick,
         enabled = s.work is Work.Idle,
         shape = RoundedCornerShape(28.dp),
-        color = c.surfaceContainerHigh.copy(alpha = 0.9f),
+        color = c.surfaceContainerHigh,
         modifier = Modifier.fillMaxWidth(),
     ) {
         AnimatedContent(
@@ -403,7 +396,7 @@ private fun Tag(text: String) {
 @Composable
 private fun ActionBar(s: UiState, onGo: () -> Unit, onCancel: () -> Unit) {
     val c = MaterialTheme.colorScheme
-    Surface(color = c.surfaceContainer.copy(alpha = 0.96f), shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)) {
+    Surface(color = c.surfaceContainer, shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)) {
         AnimatedContent(
             targetState = s.work,
             contentKey = { it::class },
@@ -429,8 +422,7 @@ private fun ActionBar(s: UiState, onGo: () -> Unit, onCancel: () -> Unit) {
                     Text(
                         when {
                             s.askEveryTime -> "You'll choose where to save"
-                            s.exportFolder != null -> "Saves to ${s.exportFolder}"
-                            else -> "You'll pick an export folder once"
+                            else -> "Saves to Download/Convertapity"
                         },
                         Modifier.padding(top = 8.dp),
                         style = MaterialTheme.typography.labelMedium,

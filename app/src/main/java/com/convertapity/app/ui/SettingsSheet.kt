@@ -3,8 +3,6 @@ package com.convertapity.app.ui
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,13 +13,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Folder
-import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.QuestionAnswer
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -36,7 +31,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.convertapity.app.Engine
 import com.convertapity.app.UiState
@@ -60,7 +54,6 @@ fun SpinOnPressIconButton(onClick: () -> Unit) {
 fun SettingsSheet(
     s: UiState,
     onDismiss: () -> Unit,
-    onChangeFolder: () -> Unit,
     onAskEveryTime: (Boolean) -> Unit,
     onReinstall: () -> Unit,
 ) {
@@ -77,15 +70,18 @@ fun SettingsSheet(
             Spacer(Modifier.height(8.dp))
 
             Row(
-                Modifier.fillMaxWidth().clickable(onClick = onChangeFolder).padding(horizontal = 24.dp, vertical = 12.dp),
+                Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconBadge(Icons.Rounded.Folder)
                 Column(Modifier.weight(1f).padding(horizontal = 16.dp)) {
                     Text("Export folder", style = MaterialTheme.typography.bodyLarge)
-                    Text(s.exportFolder ?: "Not chosen yet", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        if (s.askEveryTime) "You choose for each export" else "Download/Convertapity",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
-                FilledTonalButton(onClick = onChangeFolder) { Text(if (s.exportFolder == null) "Choose" else "Change") }
             }
             SwitchRow(
                 Icons.Rounded.QuestionAnswer, "Ask where to save every time",
@@ -114,28 +110,3 @@ fun SettingsSheet(
         }
     }
 }
-
-/** Shown before the first export: pick the folder once, then exports are one tap. */
-@Composable
-fun FolderIntroDialog(onPick: () -> Unit, onDismiss: () -> Unit) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        icon = {
-            Box(Modifier.size(64.dp), contentAlignment = Alignment.Center) {
-                SpinningShape(MaterialTheme.colorScheme.primaryContainer, Modifier.size(64.dp))
-                Icon(Icons.Rounded.FolderOpen, null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
-            }
-        },
-        title = { Text("Choose an export folder", textAlign = TextAlign.Center) },
-        text = {
-            Text(
-                "Pick it once and every export lands there with a single tap. You can change it any time in Settings.",
-                textAlign = TextAlign.Center,
-            )
-        },
-        confirmButton = { TextButton(onClick = onPick) { Text("Choose folder") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Not now") } },
-        modifier = Modifier,
-    )
-}
-
